@@ -62,4 +62,4 @@ Deu certo quando aparece o aviso "This workflow was disabled". Para voltar, faç
 - `publicar.py`: o publicador (Python 3, sem bibliotecas extras). `python publicar.py --dry-run --post-id p3` faz o teste.
 - `tests/`: testes sem internet. Rode `python -m unittest`.
 - `.github/workflows/publicar.yml`: o agendamento. `testes.yml` roda os testes em cada pull request.
-- O Instagram é chamado pela API REST do Composio (`POST https://backend.composio.dev/api/v3.1/tools/execute/{tool}`, cabeçalho `x-api-key`).
+- O Instagram é chamado pela API REST do Composio (`POST https://backend.composio.dev/api/v3.1/tools/execute/{tool}`, cabeçalho `x-api-key`). Cada chamada leva o `user_id` dono da conexão, lido no começo da rodada em `GET https://backend.composio.dev/api/v3.1/connected_accounts/{id}`.

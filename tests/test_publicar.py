@@ -20,8 +20,11 @@ def utc(*args):
 class FakeHttp:
     """Records every Composio call. Never touches the network."""
 
-    def __init__(self, media=None, fail_on=None):
+    def __init__(self, media=None, fail_on=None, accounts=None):
         self.calls = []
+        self.gets = []
+        # Response per lookup URL version; default: v3.1 returns the owner.
+        self.accounts = accounts if accounts is not None else {"v3.1": (200, {"id": "ca_FJX4h3ETlwqv", "user_id": "owner-1"})}
         self.media = media or []
         self.fail_on = fail_on
         self.counter = 0
@@ -31,6 +34,7 @@ class FakeHttp:
         self.calls.append((slug, body))
         assert headers["x-api-key"] == "test-key"
         assert body["connected_account_id"] == publicar.CONNECTED_ACCOUNT_ID
+        assert body["user_id"] == "owner-1"
         if slug == self.fail_on:
             return 400, json.dumps({"error": {"message": "boom"}})
         if slug == "INSTAGRAM_GET_IG_USER_MEDIA":
@@ -41,6 +45,14 @@ class FakeHttp:
             self.counter += 1
             data = {"id": "%s-%d" % (slug, self.counter)}
         return 200, json.dumps({"data": data, "error": None, "successful": True})
+
+    def get_json(self, url, headers, timeout=30):
+        assert headers["x-api-key"] == "test-key"
+        assert url.endswith("/connected_accounts/" + publicar.CONNECTED_ACCOUNT_ID)
+        self.gets.append(url)
+        version = url.split("/api/")[1].split("/")[0]
+        status, payload = self.accounts.get(version, (404, {"error": {"message": "not found"}}))
+        return status, json.dumps(payload)
 
     def head(self, url, timeout=30):
         return 200, "image/jpeg"
@@ -192,6 +204,35 @@ class RunTest(unittest.TestCase):
     def test_missing_key(self):
         with self.assertRaises(publicar.PublishError):
             publicar.Composio("")
+
+
+class UserIdLookupTest(unittest.TestCase):
+    def test_lookup_once_and_sent_on_every_call(self):
+        http = FakeHttp()
+        client = publicar.Composio("test-key", http=http)
+        client.execute("A", {})
+        client.execute("B", {})
+        self.assertEqual(len(http.gets), 1)
+        self.assertTrue(http.gets[0].startswith("https://backend.composio.dev/api/v3.1/"))
+        self.assertTrue(all(b["user_id"] == "owner-1" for _, b in http.calls))
+
+    def test_falls_back_to_v3_when_v31_has_no_user_id(self):
+        http = FakeHttp(accounts={"v3.1": (200, {"id": "ca"}), "v3": (200, {"user_id": "owner-1"})})
+        client = publicar.Composio("test-key", http=http)
+        self.assertEqual(client.user_id(), "owner-1")
+        self.assertEqual(len(http.gets), 2)
+
+    def test_missing_user_id_fails_before_any_tool_call(self):
+        http = FakeHttp(accounts={"v3.1": (200, {"user_id": None}), "v3": (200, {"user_id": ""})})
+        client = publicar.Composio("test-key", http=http)
+        with self.assertRaisesRegex(publicar.PublishError, "user_id"):
+            publicar.run(client, REPO_POSTS, dry_run=True, post_id="p3", now=utc(2026, 12, 7))
+        self.assertEqual(http.calls, [])
+
+    def test_lookup_http_error_is_reported(self):
+        http = FakeHttp(accounts={"v3.1": (401, {"error": {"message": "Invalid API key"}})})
+        with self.assertRaisesRegex(publicar.PublishError, "Invalid API key"):
+            publicar.Composio("test-key", http=http).user_id()
 
 
 class ResponseParsingTest(unittest.TestCase):
