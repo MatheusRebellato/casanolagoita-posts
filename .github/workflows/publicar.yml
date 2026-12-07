@@ -1,0 +1,71 @@
+name: Publicar no Instagram
+
+on:
+  schedule:
+    # Thursdays, every 15 minutes from 22:00 to 23:45 UTC (19:00-20:45 in Sao Paulo).
+    # GitHub may delay scheduled runs; the extra runs are harmless because the
+    # script publishes at most one due post and checks Instagram first.
+    - cron: "*/15 22-23 * * 4"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Só teste (cria os containers, não publica nada)"
+        type: boolean
+        default: true
+      post_id:
+        description: "Post para testar, ex.: p3 (vazio = o próximo da fila)"
+        type: string
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+concurrency:
+  group: publicar-instagram
+  cancel-in-progress: false
+
+jobs:
+  publicar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Testes
+        run: python -m unittest -v
+
+      - name: Publicar
+        id: publicar
+        env:
+          COMPOSIO_API_KEY: ${{ secrets.COMPOSIO_API_KEY }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+          POST_ID: ${{ inputs.post_id }}
+        run: |
+          if [ "$DRY_RUN" = "true" ]; then
+            python publicar.py --dry-run --post-id "$POST_ID"
+          else
+            python publicar.py --post-id "$POST_ID"
+          fi
+
+      - name: Salvar no repositório
+        if: steps.publicar.outputs.published != ''
+        env:
+          POST: ${{ steps.publicar.outputs.published }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898237+github-actions[bot]@users.noreply.github.com"
+          git add posts.json
+          git commit -q -m "Publica o post $POST e remove as imagens" -m "Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
+          for i in 1 2 3; do
+            git pull -q --rebase origin main && git push -q origin HEAD:main && exit 0
+            sleep 5
+          done
+          echo "ERRO: não consegui enviar o commit. O post JÁ saiu; a próxima rodada vai reconhecer pela legenda." >&2
+          exit 1
