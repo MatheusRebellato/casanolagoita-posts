@@ -7,7 +7,9 @@ Composio REST API v3.1, documented at
 https://docs.composio.dev/reference/api-reference/tools/postToolsExecuteByToolSlug :
     POST https://backend.composio.dev/api/v3.1/tools/execute/{tool_slug}
     header  x-api-key: <COMPOSIO_API_KEY>
-    body    {"connected_account_id": ..., "arguments": {...}, "version": "latest"}
+    body    {"connected_account_id": ..., "user_id": ..., "arguments": {...}, "version": "latest"}
+The user_id is read at the start of each run from
+    GET https://backend.composio.dev/api/v3.1/connected_accounts/{id}  -> field "user_id"
     200     {"data": {...}, "error": null, "successful": true, "log_id": "..."}
 
 Usage:
@@ -26,6 +28,13 @@ import urllib.request
 from datetime import datetime, timedelta, timezone
 
 API_BASE = "https://backend.composio.dev/api/v3.1/tools/execute/"
+# Connected account lookup, documented at
+# https://docs.composio.dev/reference/api-reference/connected-accounts/getConnectedAccountsByNanoid
+# The docs mark `user_id` in that response as deprecated, so v3 is tried if v3.1 omits it.
+ACCOUNT_URLS = (
+    "https://backend.composio.dev/api/v3.1/connected_accounts/",
+    "https://backend.composio.dev/api/v3/connected_accounts/",
+)
 CONNECTED_ACCOUNT_ID = "ca_FJX4h3ETlwqv"
 IG_USER_ID = "29458372473816155"
 RAW_BASE = "https://raw.githubusercontent.com/MatheusRebellato/casanolagoita-posts/main"
@@ -61,6 +70,18 @@ class Http:
         except (urllib.error.URLError, OSError) as e:
             raise PublishError("Falha de rede ao chamar o Composio: %s" % getattr(e, "reason", e))
 
+    def get_json(self, url, headers, timeout=30):
+        req = urllib.request.Request(url, method="GET")
+        for k, v in headers.items():
+            req.add_header(k, v)
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return resp.status, resp.read().decode("utf-8")
+        except urllib.error.HTTPError as e:
+            return e.code, e.read().decode("utf-8", "replace")
+        except (urllib.error.URLError, OSError) as e:
+            raise PublishError("Falha de rede ao chamar o Composio: %s" % getattr(e, "reason", e))
+
     def head(self, url, timeout=30):
         req = urllib.request.Request(url, method="HEAD")
         try:
@@ -79,10 +100,36 @@ class Composio:
                 "Falta o segredo COMPOSIO_API_KEY. Adicione em Settings > Secrets and variables > Actions.")
         self._api_key = api_key
         self.http = http or Http()
+        self._user_id = None
+
+    def user_id(self):
+        """The user id that owns CONNECTED_ACCOUNT_ID, read once from the Composio API."""
+        if self._user_id:
+            return self._user_id
+        headers = {"x-api-key": self._api_key}
+        problems = []
+        for base in ACCOUNT_URLS:
+            status, text = self.http.get_json(base + CONNECTED_ACCOUNT_ID, headers)
+            try:
+                payload = json.loads(text) if text else {}
+            except ValueError:
+                payload = {}
+            if status != 200:
+                problems.append("%s: HTTP %s: %s" % (base, status, _error_message(payload)))
+                continue
+            value = payload.get("user_id") if isinstance(payload, dict) else None
+            if isinstance(value, str) and value.strip():
+                self._user_id = value.strip()
+                return self._user_id
+            problems.append("%s: resposta sem user_id" % base)
+        raise PublishError(
+            "Não consegui descobrir o user_id dono da conexão %s no Composio (%s)."
+            % (CONNECTED_ACCOUNT_ID, "; ".join(problems)))
 
     def execute(self, slug, arguments, timeout=60):
         body = {
             "connected_account_id": CONNECTED_ACCOUNT_ID,
+            "user_id": self.user_id(),
             "arguments": arguments,
             "version": "latest",
         }
@@ -352,6 +399,7 @@ def run(client, posts_path, dry_run=False, post_id=None, now=None, repo_dir=REPO
             return 0
 
     print("Post: %s - %s (%s, %s imagem(ns))" % (post["id"], post["titulo"], post["quando"], post["slides"]))
+    print("Conta Composio %s, user_id %s." % (CONNECTED_ACCOUNT_ID, client.user_id()))
 
     existing = find_existing(recent_media(client), post)
     if existing:
