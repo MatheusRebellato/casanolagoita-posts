@@ -10,7 +10,12 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import publicar  # noqa: E402
 
-REPO_POSTS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "posts.json")
+REPO_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+# The live file changes whenever a post is moved or published, so behaviour tests
+# use a frozen copy (posts as they were before 2026-12-08). Only LivePostsShapeTest
+# reads the live posts.json, and only for its shape.
+LIVE_POSTS = os.path.join(REPO_DIR, "posts.json")
+FIXTURE_POSTS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "posts.json")
 
 
 def utc(*args):
@@ -63,7 +68,7 @@ class FakeHttp:
 
 class DueSelectionTest(unittest.TestCase):
     def setUp(self):
-        self.posts = publicar.load_posts(REPO_POSTS)
+        self.posts = publicar.load_posts(FIXTURE_POSTS)
 
     def test_nothing_due_one_minute_before_19h_sao_paulo(self):
         self.assertEqual(publicar.due_posts(self.posts, utc(2026, 12, 10, 21, 59)), [])
@@ -110,7 +115,7 @@ class RunTest(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.mkdtemp()
         self.posts_path = os.path.join(self.dir, "posts.json")
-        shutil.copy(REPO_POSTS, self.posts_path)
+        shutil.copy(FIXTURE_POSTS, self.posts_path)
         with open(self.posts_path, "rb") as f:
             self.original = f.read()
         self.rm = mock.patch.object(publicar, "remove_images").start()
@@ -226,7 +231,7 @@ class UserIdLookupTest(unittest.TestCase):
         http = FakeHttp(accounts={"v3.1": (200, {"user_id": None}), "v3": (200, {"user_id": ""})})
         client = publicar.Composio("test-key", http=http)
         with self.assertRaisesRegex(publicar.PublishError, "user_id"):
-            publicar.run(client, REPO_POSTS, dry_run=True, post_id="p3", now=utc(2026, 12, 7))
+            publicar.run(client, FIXTURE_POSTS, dry_run=True, post_id="p3", now=utc(2026, 12, 7))
         self.assertEqual(http.calls, [])
 
     def test_lookup_http_error_is_reported(self):
@@ -251,6 +256,85 @@ class ResponseParsingTest(unittest.TestCase):
                 return 200, json.dumps({"data": {}, "error": "token expired", "successful": False})
         with self.assertRaisesRegex(publicar.PublishError, "token expired"):
             publicar.Composio("test-key", http=H()).execute("X", {})
+
+
+class FirstPostPublishedTest(unittest.TestCase):
+    """Regression: after the robot publishes a post and removes its folder, the rest still flows.
+
+    On 2026-12-08 p5 was marked publicado and the suite broke because it read the live file.
+    """
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()  # repo dir with no image folders at all
+        self.addCleanup(shutil.rmtree, self.dir)
+        self.posts_path = os.path.join(self.dir, "posts.json")
+        posts = publicar.load_posts(FIXTURE_POSTS)
+        first = posts[0]
+        self.assertEqual(first["id"], "p5")
+        first["status"] = "publicado"
+        first["permalink"] = "https://www.instagram.com/p/DONE/"
+        first["publicado_em"] = "2026-12-08T18:54:16-03:00"
+        publicar.save_posts(self.posts_path, posts)
+        self.git = mock.patch.object(publicar.subprocess, "run").start()
+        self.addCleanup(mock.patch.stopall)
+
+    def posts(self):
+        return {p["id"]: p for p in publicar.load_posts(self.posts_path)}
+
+    def test_due_selection_skips_published_and_waits_for_next_date(self):
+        posts = publicar.load_posts(self.posts_path)
+        self.assertEqual(publicar.due_posts(posts, utc(2026, 12, 10, 22, 0)), [])
+        self.assertEqual(publicar.due_posts(posts, utc(2026, 12, 17, 21, 59)), [])
+        self.assertEqual([p["id"] for p in publicar.due_posts(posts, utc(2026, 12, 17, 22, 0))], ["p3"])
+        self.assertEqual(publicar.next_pending(posts)["id"], "p3")
+
+    def test_real_run_before_next_date_does_nothing(self):
+        http = FakeHttp()
+        client = publicar.Composio("test-key", http=http)
+        with open(self.posts_path, "rb") as f:
+            before = f.read()
+        self.assertEqual(publicar.run(client, self.posts_path, now=utc(2026, 12, 17, 21, 45), repo_dir=self.dir), 0)
+        self.assertEqual(http.calls, [])
+        with open(self.posts_path, "rb") as f:
+            self.assertEqual(f.read(), before)
+
+    def test_real_run_on_next_date_publishes_next_post(self):
+        http = FakeHttp()
+        client = publicar.Composio("test-key", http=http)
+        publicar.run(client, self.posts_path, now=utc(2026, 12, 17, 22, 0), repo_dir=self.dir)
+        self.assertEqual(http.slugs().count("INSTAGRAM_POST_IG_USER_MEDIA"), 8)
+        self.assertEqual(http.slugs()[-2:], ["INSTAGRAM_POST_IG_USER_MEDIA_PUBLISH", "INSTAGRAM_GET_IG_MEDIA"])
+        posts = self.posts()
+        self.assertEqual(posts["p3"]["status"], "publicado")
+        self.assertEqual(posts["p5"]["permalink"], "https://www.instagram.com/p/DONE/")
+        self.assertEqual(posts["p1"]["status"], "aprovado")
+        self.git.assert_not_called()  # no p3 folder in this repo dir, so nothing to git rm
+
+
+class LivePostsShapeTest(unittest.TestCase):
+    """Light check of the live posts.json: shape only, never dates relative to a fixed day."""
+
+    def setUp(self):
+        self.posts = publicar.load_posts(LIVE_POSTS)
+
+    def test_ids_unique(self):
+        ids = [p["id"] for p in self.posts]
+        self.assertEqual(len(ids), len(set(ids)))
+
+    def test_pending_posts_are_complete(self):
+        for p in self.posts:
+            if p.get("status") == publicar.PUBLISHED:
+                continue
+            with self.subTest(post=p["id"]):
+                when = publicar.parse_when(p["quando"])  # raises without an offset
+                self.assertIsNotNone(when.utcoffset())
+                self.assertTrue(p.get("legenda", "").strip())
+                self.assertTrue(p.get("titulo", "").strip())
+                slides = int(p["slides"])
+                self.assertGreaterEqual(slides, 1)
+                for n in range(1, slides + 1):
+                    path = os.path.join(REPO_DIR, p["id"], "%02d.jpg" % n)
+                    self.assertTrue(os.path.isfile(path), "falta a imagem %s" % path)
 
 
 if __name__ == "__main__":
