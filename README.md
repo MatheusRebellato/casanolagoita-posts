@@ -14,11 +14,11 @@ O GitHub publica os posts sozinho, nos servidores dele. O seu Mac não precisa e
 
 | Post | Data |
 | --- | --- |
-| p5 Um brinde à pausa | 10/12/2026, 19h |
-| p3 Por dentro da cabana | 17/12/2026, 19h |
-| p1 Seu refúgio na natureza | 07/01/2027, 19h |
-| p2 Como é um dia na Casa no Lago? | 14/01/2027, 19h |
-| p4 Aqui, o tempo anda mais devagar | 21/01/2027, 19h |
+| p5 Um brinde à pausa | 08/12/2026 (publicado) |
+| p3 Por dentro da cabana | 17/12/2026 (publicado) |
+| p1 Seu refúgio na natureza | 26/12/2026 (sábado), 19h — rodada à mão |
+| p2 Como é um dia na Casa no Lago? | 07/01/2027, 19h |
+| p4 Aqui, o tempo anda mais devagar | 14/01/2027, 19h |
 
 ## 1. Colocar a chave do Composio (uma vez só)
 
