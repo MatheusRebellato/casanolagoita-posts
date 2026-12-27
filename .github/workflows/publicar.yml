@@ -6,6 +6,7 @@ on:
     # GitHub may delay scheduled runs; the extra runs are harmless because the
     # script publishes at most one due post and checks Instagram first.
     - cron: "*/15 22-23 * * 4"
+    - cron: "*/15 20-21 27 12 *"
   workflow_dispatch:
     inputs:
       dry_run:
